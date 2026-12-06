@@ -5,6 +5,9 @@
 // for any bytes. An address, a key, a block's and a transaction's name are
 // each a Hash. To a program a Hash is four numbers, its bytes 8 by 8, and
 // as a number (the proof of work's) it is those bytes, the low one first.
+// A miner's nonces, and the thirty-two chains of a signature, are
+// independent hashes of this one: wide.c hashes several at once, and the
+// bytes are the bytes of hashing them one by one.
 
 // Types
 // -----
@@ -154,3 +157,5 @@ static const char* hash_text(Hash h) {
 static u32 hash_read(const char* text, Hash* h) {
   return strlen(text) == 64 && hex_read(text, h->byte, 32);
 }
+
+#include "wide.c"

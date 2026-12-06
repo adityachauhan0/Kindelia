@@ -140,9 +140,59 @@ static Hash tx_key(const Tx* tx) {
   return o->key;
 }
 
-// Signs tx with a secret: finds the salt, about 1,000 tries.
+// Where the salt sits in the bytes tx_digest hashes: START, LEVEL, then
+// the head through `size`, which is 8+8+32+32+8+8+8.
+#define SALT_AT 104
+
+// Signs tx with a secret: finds the salt, about 1,000 tries. The tries
+// share every byte but the salt, and the smallest salt whose digest sums
+// to SIGN_SUM is the one the tries would find one at a time, so several
+// are hashed together and the first of them is kept.
 static void tx_sign(Tx* tx, Hash secret) {
   Hash digest = tx_digest(tx);
+  int  wide   = hash_wide();
+  if (wide >= 4) {
+    Bytes b = {0};
+    bytes_push_u64(&b, START);
+    bytes_push_u64(&b, LEVEL);
+    tx_push_head(&b, tx);
+    u32 width = (u32)wide;
+    u8* copy  = b.size >= SALT_AT + 8 ? malloc(width * b.size) : NULL;
+    if (copy && hash_same(hash_of(b.data, b.size), digest)) {
+      const u8* msg[8];
+      Hash      out[8];
+      for (;;) {
+        u32 hit = width;
+        for (u32 k = 0; k < width; k++) {
+          u8* dst  = copy + (u64)k * b.size;
+          u64 salt = tx->salt + k;
+          memcpy(dst, b.data, b.size);
+          memcpy(dst + SALT_AT, &salt, 8);
+          msg[k] = dst;
+        }
+        hash_many(msg, b.size, out, width);
+        for (u32 k = 0; k < width; k++) {
+          if (hash_sum(out[k]) == SIGN_SUM) {
+            hit    = k;
+            digest = out[k];
+            break;
+          }
+        }
+        if (hit < width) {
+          tx->salt += hit;
+          break;
+        }
+        tx->salt += width;
+        memcpy(b.data + SALT_AT, &tx->salt, 8);
+      }
+      free(copy);
+      bytes_free(&b);
+      tx->sign = sign_make(secret, digest);
+      return;
+    }
+    free(copy);
+    bytes_free(&b);
+  }
   while (hash_sum(digest) != SIGN_SUM) {
     tx->salt++;
     digest = tx_digest(tx);

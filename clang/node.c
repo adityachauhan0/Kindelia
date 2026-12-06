@@ -999,10 +999,13 @@ static void node_tick(Node* n) {
 
 // A miner: tries nonces on the job of the turn, from its own start, and
 // reads the job again every few thousand. One that meets the difficulty is
-// left in the job, and the loop is woken.
+// left in the job, and the loop is woken. The nonces are hashed together
+// when the CPU can hash several at once, and the first of a group that
+// meets the difficulty is the nonce the single tries would have stopped at.
 static void* job_mine(void* arg) {
   Job* job  = arg;
   u64  nonc = (u64)(uintptr_t)pthread_self() << 32;
+  u32  wide = (u32)hash_wide();
   for (;;) {
     pthread_mutex_lock(&job->lock);
     Hash core = job->core;
@@ -1014,19 +1017,48 @@ static void* job_mine(void* arg) {
       usleep(10000);
       continue;
     }
-    for (u32 i = 0; i < 4096; i++, nonc++) {
-      if (!diff_meets(diff, core_hash(core, nonc))) {
-        continue;
+    for (u32 i = 0; i < 4096;) {
+      u32 batch = 1;
+      if (wide >= 8 && i + 8 <= 4096) {
+        batch = 8;
+      } else if (wide >= 4 && i + 4 <= 4096) {
+        batch = 4;
       }
-      pthread_mutex_lock(&job->lock);
-      job->done      = 1;
-      job->done_nonc = nonc;
-      job->done_turn = turn;
-      pthread_mutex_unlock(&job->lock);
-      if (write(job->wake[1], "", 1) < 0) {
-        return NULL;
+      u32 found = batch;
+      if (batch == 1) {
+        found = diff_meets(diff, core_hash(core, nonc)) ? 0 : batch;
+      } else {
+        u8        raw[8][40];
+        const u8* msg[8];
+        Hash      out[8];
+        for (u32 k = 0; k < batch; k++) {
+          u64 n = nonc + k;
+          memcpy(raw[k], core.byte, 32);
+          memcpy(raw[k] + 32, &n, 8);
+          msg[k] = raw[k];
+        }
+        hash_many(msg, 40, out, batch);
+        for (u32 k = 0; k < batch; k++) {
+          if (diff_meets(diff, out[k])) {
+            found = k;
+            break;
+          }
+        }
       }
-      break;
+      if (found < batch) {
+        nonc += found;
+        pthread_mutex_lock(&job->lock);
+        job->done      = 1;
+        job->done_nonc = nonc;
+        job->done_turn = turn;
+        pthread_mutex_unlock(&job->lock);
+        if (write(job->wake[1], "", 1) < 0) {
+          return NULL;
+        }
+        break;
+      }
+      nonc += batch;
+      i    += batch;
     }
   }
 }

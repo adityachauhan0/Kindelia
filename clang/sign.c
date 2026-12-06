@@ -42,50 +42,67 @@ static u32 hash_sum(Hash digest) {
   return sum;
 }
 
-// x hashed n times.
-static Hash hash_chain(Hash x, u32 n) {
-  for (; n; n--) {
-    x = hash_of(x.byte, 32);
+// The 32 parts of a secret, each H(secret | i). One hash of 33 bytes, and
+// the 32 of them share no byte, so they are hashed together.
+static void sign_parts(Hash secret, Hash* part) {
+  u8 seed[32][33];
+  const u8* msg[32];
+  for (u32 i = 0; i < 32; i++) {
+    memcpy(seed[i], secret.byte, 32);
+    seed[i][32] = (u8)i;
+    msg[i] = seed[i];
   }
-  return x;
-}
-
-// The secret of chain i.
-static Hash sign_part(Hash secret, u32 i) {
-  u8 seed[33];
-  memcpy(seed, secret.byte, 32);
-  seed[32] = (u8)i;
-  return hash_of(seed, 33);
+  hash_many(msg, 33, part, 32);
 }
 
 // The key of a secret: what an account holds, to know its next signature.
+// Each chain is 255 hashes and shares no byte with the others.
 static Hash sign_key(Hash secret) {
-  u8 tops[1024];
+  Hash part[32];
+  u32  step[32];
+  u8   tops[1024];
+  sign_parts(secret, part);
   for (u32 i = 0; i < 32; i++) {
-    Hash top = hash_chain(sign_part(secret, i), 255);
-    memcpy(tops + 32 * i, top.byte, 32);
+    step[i] = 255;
+  }
+  hash_chains(part, step, 32);
+  for (u32 i = 0; i < 32; i++) {
+    memcpy(tops + 32 * i, part[i].byte, 32);
   }
   return hash_of(tops, 1024);
 }
 
-// The signature of a digest, whose bytes must sum to SIGN_SUM.
+// The signature of a digest, whose bytes must sum to SIGN_SUM. Chain i is
+// hashed digest[i] times, and no further: a short chain is not the long one.
 static Sign sign_make(Hash secret, Hash digest) {
   Sign s;
+  Hash link[32];
+  u32  step[32];
+  sign_parts(secret, link);
   for (u32 i = 0; i < 32; i++) {
-    Hash link = hash_chain(sign_part(secret, i), digest.byte[i]);
-    memcpy(s.byte + 32 * i, link.byte, 32);
+    step[i] = digest.byte[i];
+  }
+  hash_chains(link, step, 32);
+  for (u32 i = 0; i < 32; i++) {
+    memcpy(s.byte + 32 * i, link[i].byte, 32);
   }
   return s;
 }
 
-// The key whose secret made s for this digest, if a secret did.
+// The key whose secret made s for this digest, if a secret did. Chain i
+// is hashed 255 - digest[i] times, which with the signature's own hashes
+// is 255, the length sign_key hashed.
 static Hash sign_open(const Sign* s, Hash digest) {
-  u8 tops[1024];
+  Hash link[32];
+  u32  step[32];
+  u8   tops[1024];
   for (u32 i = 0; i < 32; i++) {
-    Hash link;
-    memcpy(link.byte, s->byte + 32 * i, 32);
-    link = hash_chain(link, 255 - digest.byte[i]);
-    memcpy(tops + 32 * i, link.byte, 32);
+    memcpy(link[i].byte, s->byte + 32 * i, 32);
+    step[i] = 255 - digest.byte[i];
+  }
+  hash_chains(link, step, 32);
+  for (u32 i = 0; i < 32; i++) {
+    memcpy(tops + 32 * i, link[i].byte, 32);
   }
   return hash_of(tops, 1024);
 }
